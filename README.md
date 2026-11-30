@@ -17,6 +17,10 @@ Right-click a window's minimize button to hide the window in the system tray.
 
 The application continues running while its window is hidden.
 
+Enable **Show icons in the notification area** to keep new tray icons on the
+main taskbar instead of the overflow (^) menu. Icons you have already moved
+keep their saved position.
+
 ## Custom title bars
 
 Standard Windows minimize buttons work automatically. For applications which

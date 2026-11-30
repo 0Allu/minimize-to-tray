@@ -2,13 +2,13 @@
 // @id              minimize-to-tray
 // @name            Minimize to tray
 // @description     Right-click a window's minimize button to hide it in the system tray.
-// @version         1.1.1
+// @version         1.2.1
 // @author          0Allu
 // @github          https://github.com/0Allu
 // @homepage        https://github.com/0Allu/minimize-to-tray
 // @donateUrl       https://ko-fi.com/0allu
 // @include         windhawk.exe
-// @compilerOptions -lshell32 -lshcore
+// @compilerOptions -lshell32 -lshcore -ladvapi32
 // @license         MIT
 // ==/WindhawkMod==
 
@@ -27,6 +27,10 @@ Right-click a window's minimize button to hide the window in the system tray.
 - Right-click its tray icon to restore or close the window.
 
 The application continues running while its window is hidden.
+
+Enable **Show icons in the notification area** to keep new tray icons on the
+main taskbar instead of the overflow (^) menu. Icons you have already moved
+keep their saved position.
 
 ## Custom title bars
 
@@ -102,6 +106,13 @@ the affected application may need to be restarted manually.
     Executable names (for example notepad.exe) for which right-clicking the
     minimize button keeps its normal behavior. Matching is case-insensitive
     and uses the file name only.
+
+- showIconsInNotificationArea: false
+  $name: Show icons in the notification area
+  $description: >-
+    Show new tray icons on the main taskbar instead of the overflow (^) menu.
+    Icons you have already moved between the main area and the overflow keep
+    that saved position; this option does not override them.
 */
 // ==/WindhawkModSettings==
 
@@ -136,9 +147,15 @@ constexpr int PROBE_MOVE_THRESHOLD_DIP = 6;
 constexpr int GENERIC_CUSTOM_TITLE_HEIGHT_DIP = 48;
 constexpr int GENERIC_CUSTOM_BUTTON_WIDTH_DIP = 46;
 
+// Distinct uID namespace so NotifyIconSettings matching does not collide with
+// other Windhawk tool mods that also run as windhawk.exe with low uIDs.
+constexpr UINT TRAY_ID_BASE = 0x0A110000;
+
 constexpr wchar_t HIDDEN_WINDOW_PROPERTY[] =
     L"Windhawk.MinimizeToTray.HiddenWindow.v1";
 constexpr wchar_t CONTROLLER_CLASS[] = L"WindhawkMinimizeToTrayController";
+constexpr wchar_t NOTIFY_ICON_SETTINGS_KEY[] =
+    L"Control Panel\\NotifyIconSettings";
 
 struct TrayItem {
     HWND hwnd = nullptr;
@@ -148,6 +165,7 @@ struct TrayItem {
     bool ownsIcon = false;
     bool iconAdded = false;
     bool observedHidden = false;
+    bool notificationAreaApplied = false;
     std::wstring title;
 };
 
@@ -207,6 +225,7 @@ ULONGLONG g_lastProbePostTick = 0;
 
 SRWLOCK g_detectionLock = SRWLOCK_INIT;
 bool g_enableCustomTitleBarRules = false;
+bool g_showIconsInNotificationArea = false;
 int g_maxCustomRuleHeightDip = 0;
 int g_maxCustomRuleRightDip = 0;
 std::vector<CustomTitleBarRule> g_customTitleBarRules;
@@ -536,9 +555,18 @@ bool ParseCustomRule(const std::wstring& text, CustomTitleBarRule* rule) {
     return true;
 }
 
+bool AreIconsShownInNotificationArea() {
+    AcquireSRWLockShared(&g_detectionLock);
+    bool enabled = g_showIconsInNotificationArea;
+    ReleaseSRWLockShared(&g_detectionLock);
+    return enabled;
+}
+
 void LoadSettings() {
     bool enableCustomTitleBarRules =
         Wh_GetIntSetting(L"enableCustomTitleBarRules") != 0;
+    bool showIconsInNotificationArea =
+        Wh_GetIntSetting(L"showIconsInNotificationArea") != 0;
 
     std::vector<CustomTitleBarRule> customTitleBarRules;
     std::vector<std::wstring> excludedProcesses;
@@ -588,10 +616,11 @@ void LoadSettings() {
 
     AcquireSRWLockExclusive(&g_detectionLock);
     g_enableCustomTitleBarRules = enableCustomTitleBarRules;
+    g_showIconsInNotificationArea = showIconsInNotificationArea;
     g_maxCustomRuleHeightDip = maxCustomRuleHeightDip;
     g_maxCustomRuleRightDip = maxCustomRuleRightDip;
     g_customTitleBarRules = std::move(customTitleBarRules);
-    g_excludedProcesses = std::move(excludedProcesses); 
+    g_excludedProcesses = std::move(excludedProcesses);
     ReleaseSRWLockExclusive(&g_detectionLock);
 
     AcquireSRWLockExclusive(&g_probeLock);
@@ -1094,11 +1123,152 @@ void FillNotificationIconData(const TrayItem& item, NOTIFYICONDATAW* nid) {
     wcsncpy_s(nid->szTip, ARRAYSIZE(nid->szTip), item.title.c_str(), _TRUNCATE);
 }
 
+bool GetCurrentProcessImagePath(std::wstring* path) {
+    if (!path) {
+        return false;
+    }
+
+    wchar_t buffer[MAX_PATH] = {};
+    DWORD length = GetModuleFileNameW(nullptr, buffer, ARRAYSIZE(buffer));
+    if (length == 0 || length >= ARRAYSIZE(buffer)) {
+        return false;
+    }
+
+    *path = buffer;
+    return true;
+}
+
+// Promote a tray icon out of the overflow menu by writing IsPromoted in
+// HKCU\Control Panel\NotifyIconSettings. Explorer creates that subkey
+// asynchronously after NIM_ADD, so callers should retry until this returns
+// true. Matching uses ExecutablePath + UID so other Windhawk tool-mod icons
+// are left alone. If IsPromoted already exists, the user's saved placement
+// (main area or overflow) is left unchanged.
+bool TryApplyNotificationAreaVisibility(TrayItem& item) {
+    if (!item.iconAdded || item.notificationAreaApplied ||
+        !AreIconsShownInNotificationArea()) {
+        return item.notificationAreaApplied ||
+               !AreIconsShownInNotificationArea();
+    }
+
+    std::wstring exePath;
+    if (!GetCurrentProcessImagePath(&exePath)) {
+        return false;
+    }
+
+    HKEY rootKey = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, NOTIFY_ICON_SETTINGS_KEY, 0,
+                      KEY_READ | KEY_WRITE, &rootKey) != ERROR_SUCCESS) {
+        return false;
+    }
+
+    bool applied = false;
+    wchar_t subKeyName[256];
+
+    for (DWORD index = 0;; ++index) {
+        DWORD nameLength = ARRAYSIZE(subKeyName);
+        LONG enumResult =
+            RegEnumKeyExW(rootKey, index, subKeyName, &nameLength, nullptr,
+                          nullptr, nullptr, nullptr);
+        if (enumResult == ERROR_NO_MORE_ITEMS) {
+            break;
+        }
+        if (enumResult != ERROR_SUCCESS) {
+            continue;
+        }
+
+        HKEY subKey = nullptr;
+        if (RegOpenKeyExW(rootKey, subKeyName, 0, KEY_READ | KEY_WRITE,
+                          &subKey) != ERROR_SUCCESS) {
+            continue;
+        }
+
+        wchar_t executablePath[1024] = {};
+        DWORD executablePathSize = sizeof(executablePath);
+        DWORD valueType = 0;
+        LONG pathResult =
+            RegQueryValueExW(subKey, L"ExecutablePath", nullptr, &valueType,
+                             reinterpret_cast<LPBYTE>(executablePath),
+                             &executablePathSize);
+
+        if (pathResult != ERROR_SUCCESS || valueType != REG_SZ ||
+            _wcsicmp(executablePath, exePath.c_str()) != 0) {
+            RegCloseKey(subKey);
+            continue;
+        }
+
+        DWORD uid = 0;
+        DWORD uidSize = sizeof(uid);
+        LONG uidResult =
+            RegQueryValueExW(subKey, L"UID", nullptr, &valueType,
+                             reinterpret_cast<LPBYTE>(&uid), &uidSize);
+        if (uidResult != ERROR_SUCCESS || valueType != REG_DWORD ||
+            uid != item.id) {
+            RegCloseKey(subKey);
+            continue;
+        }
+
+        DWORD existingPromoted = 0;
+        DWORD existingSize = sizeof(existingPromoted);
+        LONG existingResult =
+            RegQueryValueExW(subKey, L"IsPromoted", nullptr, &valueType,
+                             reinterpret_cast<LPBYTE>(&existingPromoted),
+                             &existingSize);
+
+        // A saved IsPromoted value means Windows already remembers where the
+        // user put this icon. Do not override that placement.
+        if (existingResult == ERROR_SUCCESS && valueType == REG_DWORD) {
+            item.notificationAreaApplied = true;
+            applied = true;
+            RegCloseKey(subKey);
+            break;
+        }
+
+        DWORD promoted = 1;
+        if (RegSetValueExW(subKey, L"IsPromoted", 0, REG_DWORD,
+                           reinterpret_cast<const BYTE*>(&promoted),
+                           sizeof(promoted)) == ERROR_SUCCESS) {
+            item.notificationAreaApplied = true;
+            applied = true;
+        }
+
+        RegCloseKey(subKey);
+        break;
+    }
+
+    RegCloseKey(rootKey);
+    return applied;
+}
+
+void ApplyNotificationAreaVisibilityForAll() {
+    if (!AreIconsShownInNotificationArea()) {
+        return;
+    }
+
+    for (auto& item : g_trayItems) {
+        if (item.iconAdded && !item.notificationAreaApplied) {
+            TryApplyNotificationAreaVisibility(item);
+        }
+    }
+}
+
+void ResetNotificationAreaVisibilityState() {
+    for (auto& item : g_trayItems) {
+        item.notificationAreaApplied = false;
+    }
+}
+
 bool AddNotificationIcon(TrayItem& item) {
     NOTIFYICONDATAW nid = {};
     FillNotificationIconData(item, &nid);
 
     item.iconAdded = Shell_NotifyIconW(NIM_ADD, &nid) != FALSE;
+    item.notificationAreaApplied = false;
+
+    if (item.iconAdded) {
+        TryApplyNotificationAreaVisibility(item);
+    }
+
     return item.iconAdded;
 }
 
@@ -1115,6 +1285,7 @@ bool VerifyNotificationIcon(TrayItem& item) {
     }
 
     item.iconAdded = false;
+    item.notificationAreaApplied = false;
     return false;
 }
 
@@ -1130,11 +1301,13 @@ void DeleteNotificationIcon(TrayItem& item) {
 
     Shell_NotifyIconW(NIM_DELETE, &nid);
     item.iconAdded = false;
+    item.notificationAreaApplied = false;
 }
 
 void RecreateNotificationIcons() {
     for (auto& item : g_trayItems) {
         item.iconAdded = false;
+        item.notificationAreaApplied = false;
         AddNotificationIcon(item);
     }
 }
@@ -1159,7 +1332,7 @@ void AddTrayItem(HWND hwnd, bool hideWindow) {
     TrayItem item;
     item.hwnd = hwnd;
     item.processId = GetWindowProcessId(hwnd);
-    item.id = g_nextTrayId++;
+    item.id = TRAY_ID_BASE + g_nextTrayId++;
     item.title = GetWindowTitleSafe(hwnd);
     item.icon = CopyWindowIcon(hwnd, &item.ownsIcon);
     item.observedHidden = !IsWindowVisible(hwnd);
@@ -1309,6 +1482,10 @@ void CleanupTrayItems() {
         // TaskbarCreated was missed or filtered.
         if (!VerifyNotificationIcon(item)) {
             AddNotificationIcon(item);
+        } else {
+            // Explorer may create the NotifyIconSettings subkey a short while
+            // after NIM_ADD. Keep retrying promotion until it sticks.
+            TryApplyNotificationAreaVisibility(item);
         }
     }
 }
@@ -1489,6 +1666,8 @@ LRESULT CALLBACK ControllerWindowProc(HWND hwnd,
 
         case WM_RELOAD_SETTINGS:
             LoadSettings();
+            ResetNotificationAreaVisibilityState();
+            ApplyNotificationAreaVisibilityForAll();
             return 0;
 
         case WM_PROBE_POINT:
