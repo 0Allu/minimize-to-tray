@@ -17,9 +17,17 @@ Right-click a window's minimize button to hide the window in the system tray.
 
 The application continues running while its window is hidden.
 
-Enable **Show icons in the notification area** to keep new tray icons on the
-main taskbar instead of the overflow (^) menu. Icons you have already moved
-keep their saved position.
+Enable **Show icons in the notification area** to ask Windows to show icons
+next to the clock instead of in the overflow (^) menu. Explorer may not apply
+the change on every Windows build. If an icon stays in overflow, you can drag
+it next to the clock. The same executable gets the same tray icon identity
+after a restart. If you hide several of its windows, each gets a separate
+slot; slots are reused when windows are restored. Icons from older versions
+may need to be moved once because their IDs didn't identify an application.
+
+Turning the option off removes automatic pins the mod can still identify as
+its own. If Windows has rewritten an icon's settings since it was pinned, the
+mod leaves its current placement alone so it doesn't undo a manual pin.
 
 ## Custom title bars
 
