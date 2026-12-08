@@ -1,0 +1,33 @@
+name: Update users badge
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Make badge
+        run: |
+          users=$(curl -fsSL --retry 3 --retry-all-errors https://mods.windhawk.net/catalog.json \
+            | jq -r '.mods["minimize-to-tray"].details.users')
+          [[ "$users" =~ ^[0-9]+$ ]] || { echo "Unexpected user count: $users"; exit 1; }
+          # Same layout as the shields.io for-the-badge style. Each digit is 8.25 px wide.
+          read text box total center < <(awk -v n=${#users} 'BEGIN {
+            t = n * 82.5; b = t / 10 + 24
+            print t, b, 64.25 + b, 642.5 + b * 5 }')
+          mkdir -p .github/badges
+          cat > .github/badges/users.svg <<EOF
+          <svg xmlns="http://www.w3.org/2000/svg" width="$total" height="28" role="img" aria-label="USERS: $users"><title>USERS: $users</title><g shape-rendering="crispEdges"><rect width="64.25" height="28" fill="#555"/><rect x="64.25" width="$box" height="28" fill="#007ec6"/></g><g fill="#fff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" text-rendering="geometricPrecision" font-size="100"><text transform="scale(.1)" x="321.25" y="175" textLength="402.5">USERS</text><text transform="scale(.1)" x="$center" y="175" textLength="$text" font-weight="bold">$users</text></g></svg>
+          EOF
+      - name: Commit if changed
+        run: |
+          git add .github/badges/users.svg
+          git diff --cached --quiet && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Update users badge"
+          git push
