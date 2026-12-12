@@ -18,17 +18,28 @@ Right-click a window's minimize button to hide the window in the system tray.
 
 The application continues running while its window is hidden.
 
-Enable **Show icons in the notification area** to ask Windows to show icons
-next to the clock instead of in the overflow (^) menu. Explorer may not apply
-the change on every Windows build. If an icon stays in overflow, you can drag
-it next to the clock. The same executable gets the same tray icon identity
-after a restart. If you hide several of its windows, each gets a separate
-slot; slots are reused when windows are restored. Icons from older versions
-may need to be moved once because their IDs didn't identify an application.
+Windows remembers where you put each app's tray icon, since the same
+executable gets the same icon identity after a restart. If you hide several of
+its windows, each gets a separate slot, and slots are reused when windows are
+restored. Icons from older versions, or from before the Windhawk folder moved,
+may need to be moved once.
 
-Turning the option off removes automatic pins the mod can still identify as
-its own. If Windows has rewritten an icon's settings since it was pinned, the
-mod leaves its current placement alone so it doesn't undo a manual pin.
+## Showing icons next to the clock
+
+Enable **Show icons in the notification area** (Windows 11 only) to show the
+mod's icons next to the clock instead of in the overflow (^) menu. The mod
+does this by setting `IsPromoted` under
+`HKCU\Control Panel\NotifyIconSettings` for its own icons, the same value the
+per-app toggles in Settings use. Icons you've already placed keep their
+position. If an icon stays in the overflow menu on your Windows build, drag it
+next to the clock.
+
+Turning the option off, or disabling the mod while it's on, unpins the mod's
+icons again, including ones you pinned yourself while the option was on. Icons
+you moved to the overflow menu stay there. If the mod's process is killed and
+the mod is then removed before it runs again, its pins stay behind. You can
+turn those icons off in Settings > Personalization > Taskbar > Other system
+tray icons.
 
 ## Custom title bars
 
