@@ -21,8 +21,9 @@ The application continues running while its window is hidden.
 Windows remembers where you put each app's tray icon, since the same
 executable gets the same icon identity after a restart. If you hide several of
 its windows, each gets a separate slot, and slots are reused when windows are
-restored. Icons from older versions, or from before the Windhawk folder moved,
-may need to be moved once.
+restored. Icons you placed yourself may need to be moved again after updating
+from an older version of the mod, updating to Windhawk 2.0, or moving the
+Windhawk folder.
 
 ## Showing icons next to the clock
 
@@ -68,9 +69,10 @@ the executable file name only.
 
 Windows 10 version 1703 or later is required.
 
-Applications running with administrator privileges are not supported when the
-mod is running at normal user privileges. This is due to Windows User Interface
-Privilege Isolation (UIPI).
+Applications running with administrator privileges are supported on Windhawk 2.0
+and later, where the mod runs with UIAccess. In portable mode, this requires
+running Windhawk as administrator. They are not supported on older versions, due
+to Windows User Interface Privilege Isolation (UIPI).
 
 Custom title bar compatibility detection applies only to unowned top-level
 application windows. Tool windows, non-activating windows, child windows,
