@@ -2,7 +2,7 @@
 // @id              minimize-to-tray
 // @name            Minimize to tray
 // @description     Right-click a window's minimize button to hide it in the system tray.
-// @version         1.3.0
+// @version         1.4.0
 // @author          0Allu
 // @github          https://github.com/0Allu
 // @homepage        https://github.com/0Allu/minimize-to-tray
@@ -77,6 +77,13 @@ mod settings to leave their minimize button alone. Right-clicking it then
 should do nothing. Matching is case-insensitive and uses
 the executable file name only.
 
+## Fullscreen apps
+
+Right-clicks in fullscreen apps, such as games, videos and browsers in
+fullscreen mode, are left alone by default. Maximized windows still work as
+usual. Turn off **Ignore fullscreen apps** if you want to hide fullscreen
+windows too.
+
 ## Compatibility
 
 Windows 10 version 1703 or later is required.
@@ -129,6 +136,12 @@ the affected application may need to be restarted manually.
     Executable names (for example notepad.exe) for which right-clicking the
     minimize button keeps its normal behavior. Matching is case-insensitive
     and uses the file name only.
+
+- ignoreFullscreenApps: true
+  $name: Ignore fullscreen apps
+  $description: >-
+    Leaves right-clicks alone in windows that cover the whole screen, such as
+    games and fullscreen videos. Maximized windows aren't affected.
 
 - showIconsInNotificationArea: false
   $name: Show icons in the notification area
@@ -248,6 +261,8 @@ bool g_hookStartedSuccessfully = false;
 
 UINT g_taskbarCreatedMessage = 0;
 UINT g_nextTrayId = 1;
+// Used only on the controller thread.
+bool g_ignoreFullscreenApps = true;
 // Tray placement, like g_trayItems, belongs to the controller thread.
 bool g_showIconsInNotificationArea = false;
 bool g_placementTimerRunning = false;
@@ -594,6 +609,7 @@ bool ParseCustomRule(const std::wstring& text, CustomTitleBarRule* rule) {
 void LoadSettings() {
     bool enableCustomTitleBarRules =
         Wh_GetIntSetting(L"enableCustomTitleBarRules") != 0;
+    g_ignoreFullscreenApps = Wh_GetIntSetting(L"ignoreFullscreenApps") != 0;
     g_showIconsInNotificationArea =
         Wh_GetIntSetting(L"showIconsInNotificationArea") != 0;
 
@@ -889,6 +905,35 @@ bool IsProcessExcluded(HWND hwnd) {
     return excluded;
 }
 
+bool IsFullscreenWindow(HWND hwnd) {
+    RECT windowRect = {};
+    MONITORINFO monitor = {};
+    monitor.cbSize = sizeof(monitor);
+
+    if (!GetWindowRect(hwnd, &windowRect) ||
+        !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
+                         &monitor)) {
+        return false;
+    }
+
+    if (windowRect.left > monitor.rcMonitor.left ||
+        windowRect.top > monitor.rcMonitor.top ||
+        windowRect.right < monitor.rcMonitor.right ||
+        windowRect.bottom < monitor.rcMonitor.bottom) {
+        return false;
+    }
+
+    // Without a taskbar that reserves space (auto-hide, or none on this
+    // monitor), maximized windows cover the whole monitor as well. Unlike
+    // fullscreen windows, they keep their frame.
+    LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    bool hasFrame = (style & WS_CAPTION) == WS_CAPTION ||
+                    (style & WS_THICKFRAME) != 0;
+
+    return !(IsZoomed(hwnd) && hasFrame &&
+             EqualRect(&monitor.rcWork, &monitor.rcMonitor));
+}
+
 HWND FindPotentialCaptionWindow(POINT screenPoint) {
     HWND hwnd = WindowFromPoint(screenPoint);
     if (!hwnd) {
@@ -902,6 +947,10 @@ HWND FindPotentialCaptionWindow(POINT screenPoint) {
     }
 
     if (!IsPotentialCaptionClick(hwnd, screenPoint)) {
+        return nullptr;
+    }
+
+    if (g_ignoreFullscreenApps && IsFullscreenWindow(hwnd)) {
         return nullptr;
     }
 
@@ -1919,7 +1968,11 @@ LRESULT CALLBACK ControllerWindowProc(HWND hwnd,
 
             if (IsWindow(targetWindow) && expectedProcessId &&
                 GetWindowProcessId(targetWindow) == expectedProcessId) {
-                AddTrayItem(targetWindow, true);
+                // The window can turn fullscreen after the last probe.
+                if (!g_ignoreFullscreenApps ||
+                    !IsFullscreenWindow(targetWindow)) {
+                    AddTrayItem(targetWindow, true);
+                }
             }
             return 0;
         }
